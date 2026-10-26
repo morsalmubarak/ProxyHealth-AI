@@ -27,7 +27,7 @@ __pycache__/
 *.egg-info/
 build/
 
-# --- Secrets & env (CONTRIBUTING.md rule 5; DEPLOYMENT.md "Secrets") ---
+# --- Secrets & env (DEPLOYMENT.md "Secrets") ---
 .env
 .env.*
 !.env.example
