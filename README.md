@@ -1,5 +1,7 @@
 # ProxyHealth AI — Your paper, explained.
 
+![ProxyHealth AI: a Medicaid letter explained with its deadline, a scam letter flagged, and the app in Dari](docs/images/banner.jpg)
+
 **Photograph an official paper — a medical bill, an immigration notice, an eviction letter — and ProxyHealth AI explains it in your language: what it is, what it asks for, and a step-by-step plan, with every deadline quoted from the paper.**
 
 **Who it is for:** immigrants and other adults who get official papers in a language they do not read well. The app works in 27 languages, including right-to-left Arabic, Dari, Pashto, Persian, Urdu and Rohingya, and a reader can type the name of any other language. One codebase runs on iPhone, Android and the web.
@@ -13,6 +15,8 @@
 Open it in a phone or desktop browser → pick a language → read the consent screen → **Try a sample paper first** → choose the Medicaid letter. All 18 sample papers are synthetic: made-up names and numbers, watermarked SAMPLE.
 
 ## What it does
+
+![Five screens: the deadline banner, the quote highlighted on the paper, a chat answer with its quote, a scam warning, and the home screen in Dari](docs/images/screens.jpg)
 
 - **Three calm cards:** *What is this?* · *What is it asking for?* · *Your step-by-step plan*, with an urgency banner (for example "There is a date soon: October 14, 2026").
 - **Every fact is a quote.** Each date, amount and requested document sits next to the exact words on the paper; tap it to see them highlighted on the page.
@@ -437,9 +441,9 @@ Project rules: never create or edit `apps/mobile/ios/` or `apps/mobile/android/`
 
 ## Open questions and license
 
-Open product questions — who owns the paid Gemini billing, developer accounts, legal review, the bundle id and web host, pilot geography, native-speaker language reviewers, per-device budget and hosting — are tracked in [`docs/DECISIONS.md`](docs/DECISIONS.md) §12 and [`docs/COMPLIANCE_PRIVACY.md`](docs/COMPLIANCE_PRIVACY.md) §19. Until a billed key pool is in place, keyed runs use sample papers only.
+Open product questions — who owns the paid Gemini billing, developer accounts, legal review, the bundle id and web host, pilot geography, native-speaker language reviewers, per-device budget and hosting — are tracked in [`docs/DECISIONS.md`](docs/DECISIONS.md) §12 and [`docs/COMPLIANCE_PRIVACY.md`](docs/COMPLIANCE_PRIVACY.md) §19. The live demo runs on a billed (paid-tier) Gemini key, so it can read real papers; a server without one stays on sample papers.
 
-**License:** not chosen yet — the owner adds a root `LICENSE` (for example MIT in their own name). `apps/mobile/LICENSE` is the MIT notice from Expo's template and covers only that template code. Every open-source package, font, asset and service the app uses is listed in [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md).
+**License:** [MIT](LICENSE), © 2026 Morsal Mubarak. `apps/mobile/LICENSE` is the MIT notice from Expo's template and covers that template code. Every open-source package, font, asset and service the app uses is listed in [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md).
 
 ---
 
