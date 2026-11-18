@@ -415,6 +415,8 @@ Start with DECISIONS → API_CONTRACT → ARCHITECTURE, then the documents for t
 
 ## Contributing and testing
 
+Setup, repo rules and the checks to run before a pull request are in [`CONTRIBUTING.md`](CONTRIBUTING.md).
+
 Project rules: never create or edit `apps/mobile/ios/` or `apps/mobile/android/` (native config goes in `app.json` and config plugins); never persist or log user content; contacts only from the paper or the vetted DB; secrets only in `.env` (commit `.env.example`); every feature must work with zero keys (`AI_PROVIDER=mock`). Decisions and their change log live in [`docs/DECISIONS.md`](docs/DECISIONS.md) §14.
 
 ### Testing
