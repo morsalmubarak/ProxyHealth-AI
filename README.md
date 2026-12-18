@@ -1,5 +1,8 @@
 # ProxyHealth AI — Your paper, explained.
 
+- **Author:** Morsal Mubarak
+- **Contact:** [morsalmubarak9@gmail.com](mailto:morsalmubarak9@gmail.com)
+
 ![ProxyHealth AI: a Medicaid letter explained with its deadline, a scam letter flagged, and the app in Dari](docs/images/banner.jpg)
 
 **Photograph an official paper — a medical bill, an immigration notice, an eviction letter — and ProxyHealth AI explains it in your language: what it is, what it asks for, and a step-by-step plan, with every deadline quoted from the paper.**
