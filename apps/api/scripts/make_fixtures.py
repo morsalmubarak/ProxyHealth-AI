@@ -1030,6 +1030,17 @@ def print_distances(built: list[Built]) -> None:
         print(f"min pairwise distance: {d} ({x} vs {y})")
 
 
+def same_pixels(path: Path, content: bytes) -> bool:
+    """True when a committed PNG and a fresh render hold the same pixels.
+
+    PNG bytes depend on the zlib build (Pillow's macOS and Linux wheels compress differently),
+    so ``--check`` on CI compares the decoded image, not the file bytes. A write run still
+    writes the fresh bytes when they differ.
+    """
+    with Image.open(path) as old, Image.open(io.BytesIO(content)) as new:
+        return old.mode == new.mode and old.size == new.size and old.tobytes() == new.tobytes()
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--check", action="store_true", help="exit 1 when any byte would change")
@@ -1069,6 +1080,9 @@ def main(argv: list[str] | None = None) -> int:
         for name, content in b.files.items():
             path = target / name
             if path.is_file() and path.read_bytes() == content:
+                continue
+            png = path.suffix == ".png"
+            if args.check and png and path.is_file() and same_pixels(path, content):
                 continue
             if args.check:
                 drift.append(f"{'differs' if path.is_file() else 'missing'}: {path.name} in {b.id}")
