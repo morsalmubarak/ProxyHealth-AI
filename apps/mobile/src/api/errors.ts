@@ -3,7 +3,9 @@
 
 import type { ErrorBody, ErrorCode, ErrorResponse } from '@/api/types';
 
-export type ApiErrorCode = ErrorCode | 'network' | 'timeout';
+/** `network` / `timeout`: transport failures. `file_unreadable`: the client could not open or
+ *  re-encode a picked page before sending (nothing left the device; not a connection problem). */
+export type ApiErrorCode = ErrorCode | 'network' | 'timeout' | 'file_unreadable';
 
 export type ApiErrorDetails = Record<string, string | number | boolean>;
 
@@ -160,6 +162,19 @@ export function timeoutError(timeoutMs: number): ApiError {
     status: 0,
     message: `request aborted after ${timeoutMs} ms`,
     details: { timeout_ms: timeoutMs },
+  });
+}
+
+/** A page could not be opened or re-encoded on this device before upload (e.g. an iPhone HEIC
+ *  photo in a browser that cannot decode HEIC, or a photo still in the cloud). Nothing was sent,
+ *  so this must never surface as `err.network` ("No internet"). Key `err.file_unreadable`, or
+ *  `err.heic_unsupported` when a HEIC/HEIF page was in the set on web. */
+export function fileUnreadableError(cause?: unknown, opts: { heicOnWeb?: boolean } = {}): ApiError {
+  return new ApiError({
+    code: 'file_unreadable',
+    status: 0,
+    message: cause instanceof Error ? cause.message : 'page preparation failed',
+    userMessageKey: opts.heicOnWeb ? 'err.heic_unsupported' : 'err.file_unreadable',
   });
 }
 

@@ -732,6 +732,9 @@ privacy_claims:
     - err.internal
     - err.network
     - err.timeout
+    # added 2026-12-20 with the file_unreadable client error, reviewed in §17.1
+    - err.file_unreadable
+    - err.heic_unsupported
     - troubleshoot.credential_guard
     # OS permission strings (baked into the binary; packs translate)
     - perm.camera
@@ -856,6 +859,11 @@ Added 2026-10-04 (Phase 3, `AI_PROVIDER=openai_compat`; copy fixed verbatim by `
 
 
 ---
+
+Added 2026-12-20 (`file_unreadable` client error; the marker is "Nothing was sent"):
+
+- `err.file_unreadable`: "I could not open this photo or file on this device. Nothing was sent. Go back and take a new photo, or choose a JPG, PNG or PDF file." — shown only when `preparePages` (decode, resize, mask burn) throws on the device; `runAnalysis` raises it before `client.analyze`, so no request is made (`unreadable-file.test.ts` asserts the client is never called).
+- `err.heic_unsupported`: "This browser cannot open iPhone HEIC photos. Nothing was sent. Go back and take a new photo here, or save the photo as a JPG first." — the same path, chosen on web when a HEIC/HEIF page is in the set; same proof.
 
 ## 18. Pre-launch legal and compliance review checklist
 

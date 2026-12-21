@@ -56,6 +56,7 @@ export function primaryErrorAction(error: ApiError): 'retry' | 'sample' | 'none'
     case 'payload_too_large':
     case 'unsupported_media_type':
     case 'pack_version_mismatch':
+    case 'file_unreadable':
       return 'none';
     default:
       return 'retry';
