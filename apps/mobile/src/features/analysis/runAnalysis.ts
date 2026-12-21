@@ -5,7 +5,7 @@
 // CL-104) — never after the user's own Cancel; a real scan is never faked.
 
 import type { ApiClient } from '@/api/client';
-import { ApiError, toApiError } from '@/api/errors';
+import { ApiError, fileUnreadableError, toApiError } from '@/api/errors';
 import { bundledFixtureResult } from '@/api/offline';
 import type { AnalysisResult, AnalyzeRequest, Platform as ClientPlatform } from '@/api/types';
 import type { CapturedPage } from '@/store/session';
@@ -38,11 +38,26 @@ export function isAnalysisResult(value: unknown): value is AnalysisResult {
   return Boolean(value && typeof value === 'object' && 'analysis_id' in value && 'demands' in value);
 }
 
+const HEIC_MIMES: ReadonlySet<string> = new Set(['image/heic', 'image/heif']);
+
+/** `preparePages` runs entirely on the device (decode, resize, burn masks). A failure there is a
+ *  file problem, not a connection problem: keep any ApiError it raised (e.g. PDF too large) and
+ *  turn everything else into `file_unreadable` so the user is not told "No internet". */
+async function prepareOrExplain(pages: CapturedPage[], platform: ClientPlatform) {
+  try {
+    return await preparePages(pages, platform);
+  } catch (e) {
+    if (e instanceof ApiError) throw e;
+    const heicOnWeb = platform === 'web' && pages.some((p) => HEIC_MIMES.has(p.mimeType));
+    throw fileUnreadableError(e, { heicOnWeb });
+  }
+}
+
 export async function runAnalysis({ client, pages, ctx, signal, onRequest }: RunAnalysisInput): Promise<RunAnalysisOutput> {
   const sample = ctx.demoSampleId;
   const prepared = sample
     ? { inputs: [], display: [] as CapturedPage[], masksAppliedClientSide: false }
-    : await preparePages(pages, ctx.platform as ClientPlatform);
+    : await prepareOrExplain(pages, ctx.platform as ClientPlatform);
   if (signal?.aborted) throw new ApiError({ code: 'timeout', status: 0, message: 'aborted' });
   if (!sample && !prepared.inputs.length) {
     throw new ApiError({ code: 'invalid_request', status: 400, message: 'no pages' });

@@ -26,6 +26,7 @@ const BACK_TO_PAGES: ReadonlySet<string> = new Set([
   'pdf_too_long',
   'payload_too_large',
   'unsupported_media_type',
+  'file_unreadable',
   'invalid_request',
   'model_output_invalid',
 ]);
