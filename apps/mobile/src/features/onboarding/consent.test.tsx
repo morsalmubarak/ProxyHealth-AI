@@ -5,7 +5,7 @@ import { fireEvent, render } from '@testing-library/react-native';
 
 import type { ApiClient } from '@/api/client';
 import { ApiError } from '@/api/errors';
-import { installIdForRequests, resetServerConfigSession } from '@/api/config';
+import { installIdForRequests, resetServerConfigSession, WAKE_RETRY_DELAY_MS } from '@/api/config';
 import type { ServerConfig } from '@/api/types';
 import { AppProviders } from '@/design/components/Providers';
 import { consentStore } from '@/storage/consent';
@@ -243,7 +243,9 @@ describe('<ConsentScreen>', () => {
         <ConsentScreen navigate={jest.fn()} />
       </AppProviders>,
     );
-    expect(await findByTestId('tier-badge-unknown')).toBeTruthy();
+    // The session's first /v1/config retries once (it may be waking a sleeping server; CL-104), so
+    // "Cannot confirm" shows once that retry has failed too.
+    expect(await findByTestId('tier-badge-unknown', {}, { timeout: WAKE_RETRY_DELAY_MS + 2000 })).toBeTruthy();
     expect(queryByTestId('tier-badge-paid')).toBeNull();
     expect(useSession.getState().tier).toBe('unknown');
     // The cached config stays for display-only rows (S17 `state.cached`).

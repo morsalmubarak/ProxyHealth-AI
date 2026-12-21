@@ -67,12 +67,46 @@ export async function loadCachedServerConfig(): Promise<ServerConfig | null> {
 }
 
 /**
+ * The first `/v1/config` of a session also wakes a sleeping server (a Render free instance takes
+ * about a minute after 15 idle minutes): it may wait this long, so the wake overlaps with the
+ * user choosing or photographing a paper instead of with the reading, and the session learns the
+ * server's `client_timeouts` instead of falling back to the fixed 120 s (CL-104).
+ */
+export const WAKE_CONFIG_TIMEOUT_MS = 90_000;
+/** One retry after a network error or timeout, this long after the first attempt failed. */
+export const WAKE_RETRY_DELAY_MS = 2_000;
+
+const wait = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+/** `getConfig` for the first fetch of a session: the long wake budget, one retry within it. */
+async function getConfigWaking(client: ApiClient): Promise<ServerConfig> {
+  const startedAt = Date.now();
+  try {
+    return await client.getConfig({ timeoutMs: WAKE_CONFIG_TIMEOUT_MS });
+  } catch (e) {
+    const err = toApiError(e);
+    if (err.code !== 'network' && err.code !== 'timeout') throw err;
+    // The retry gets what is left of the one wake budget, so an unreachable server shows
+    // 'unknown' after about 90 s, never twice that.
+    const left = WAKE_CONFIG_TIMEOUT_MS - (Date.now() - startedAt) - WAKE_RETRY_DELAY_MS;
+    if (left <= 0) throw err;
+    await wait(WAKE_RETRY_DELAY_MS);
+    return client.getConfig({ timeoutMs: left });
+  }
+}
+
+/**
  * GET /v1/config, cache it and push it into the session store. Returns null when unreachable; the
  * tier is then `'unknown'` while any cached config stays in the store for display only.
+ * `wake: true` (the session's first fetch, `ensureServerConfig`): `getConfigWaking`, and the tier
+ * turns `'unknown'` only after its retry.
  */
-export async function refreshServerConfig(client: ApiClient = getClient()): Promise<ServerConfig | null> {
+export async function refreshServerConfig(
+  client: ApiClient = getClient(),
+  opts: { wake?: boolean } = {},
+): Promise<ServerConfig | null> {
   try {
-    const config = await client.getConfig();
+    const config = opts.wake ? await getConfigWaking(client) : await client.getConfig();
     await kv.setJSON(KV_KEYS.serverConfig, config);
     useSession.getState().setServerConfig(config);
     return config;
@@ -103,8 +137,9 @@ export function ensureServerConfig(client: ApiClient = getClient()): Promise<Ser
       if (cached && !useSession.getState().serverConfig) {
         useSession.getState().setServerConfig(cached);
       }
-      // A failed refresh sets tier 'unknown' even when a cached config was loaded above.
-      return refreshServerConfig(client);
+      // A failed refresh sets tier 'unknown' even when a cached config was loaded above. The first
+      // fetch waits long enough to wake a sleeping server (`WAKE_CONFIG_TIMEOUT_MS`).
+      return refreshServerConfig(client, { wake: true });
     })();
   }
   return firstFetch;

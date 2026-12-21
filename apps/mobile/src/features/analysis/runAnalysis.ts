@@ -1,7 +1,8 @@
 // One analysis round trip (PRODUCT_SPEC S6, API_CONTRACT §3.5). Pure of React so it can be tested
 // with a mocked client: prepare pages → build `AnalyzeRequest` → `client.analyze` (120 s timeout
 // in the client) → result. Sample papers fall back to the bundled recorded result ONLY when the
-// server is unreachable (D-29); a real scan is never faked.
+// server cannot answer — unreachable, timed out, upstream unavailable or out of quota (D-29,
+// CL-104) — never after the user's own Cancel; a real scan is never faked.
 
 import type { ApiClient } from '@/api/client';
 import { ApiError, toApiError } from '@/api/errors';
@@ -16,7 +17,8 @@ export interface RunAnalysisInput {
   pages: CapturedPage[];
   ctx: RequestContext;
   signal?: AbortSignal;
-  /** Test hook: observe the exact request that was sent. */
+  /** Called once the pages are prepared and the request is about to be sent (`useAnalyze` starts
+   *  its progress timers here; tests observe the exact request). */
   onRequest?(req: AnalyzeRequest): void;
 }
 
@@ -24,9 +26,13 @@ export interface RunAnalysisOutput {
   result: AnalysisResult;
   /** Pages as sent (compressed, masks burned on web); empty for sample papers. */
   displayPages: CapturedPage[];
-  /** True when a bundled recorded sample result was used because the server was unreachable. */
+  /** True when a bundled recorded sample result was used because the server could not answer
+   *  (`SAMPLE_FALLBACK_CODES`). */
   offlineSample: boolean;
 }
+
+/** Errors after which a sample paper shows its bundled recorded result instead (CL-104). */
+export const SAMPLE_FALLBACK_CODES: readonly string[] = ['network', 'timeout', 'upstream_unavailable', 'quota_exhausted'];
 
 export function isAnalysisResult(value: unknown): value is AnalysisResult {
   return Boolean(value && typeof value === 'object' && 'analysis_id' in value && 'demands' in value);
@@ -48,7 +54,8 @@ export async function runAnalysis({ client, pages, ctx, signal, onRequest }: Run
     return { result, displayPages: prepared.display, offlineSample: false };
   } catch (e) {
     const err = toApiError(e);
-    if (sample && err.code === 'network') {
+    // The user's Cancel aborts with code 'timeout' too: that must stay a cancel, not a result.
+    if (sample && !signal?.aborted && SAMPLE_FALLBACK_CODES.includes(err.code)) {
       const recorded = bundledFixtureResult(sample, ctx.targetLanguage);
       if (recorded && isAnalysisResult(recorded.result)) {
         return { result: { ...recorded.result, analysis_id: ctx.analysisId }, displayPages: [], offlineSample: true };

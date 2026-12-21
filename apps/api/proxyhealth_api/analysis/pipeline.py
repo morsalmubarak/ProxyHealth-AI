@@ -24,6 +24,7 @@ This module also holds the helpers ``troubleshoot_pipeline`` and ``chat_pipeline
 
 from __future__ import annotations
 
+import asyncio
 import functools
 import re
 import threading
@@ -40,6 +41,7 @@ from starlette.concurrency import run_in_threadpool
 from proxyhealth_api.ai import prompt_loader as prompt
 from proxyhealth_api.ai.failover import AIService, GenerateOutcome, SchemaFallbackNeeded
 from proxyhealth_api.ai.provider import Part, Task
+from proxyhealth_api.ai.routing import FAST_TASKS
 from proxyhealth_api.analysis import (
     classify,
     clerk,
@@ -54,6 +56,7 @@ from proxyhealth_api.analysis import (
     phrasing,
     prose_dates,
     redaction,
+    sample_cache,
     scam,
     summary_text,
     tagging,
@@ -139,6 +142,11 @@ class PipelineDeps:
     # language table; ``None`` → a process-wide default reading the same files.
     packs: PackCache | None = None
     languages: LanguageTable | None = None
+    # The app's sample-paper result cache (CL-104; ``app.state.sample_cache``); ``None`` → none.
+    sample_cache: sample_cache.SampleCache | None = None
+    # This request's FAST calls that failed (``generate``). Most are absorbed quietly (no extra
+    # tags, the fixed hedge), so a sample result with any is never cached (CL-104).
+    fast_call_failures: list[Task] = field(default_factory=list)
 
 
 # AI_PROMPTS §3 — looked up by the pipeline from the Task, not returned by route().
@@ -293,11 +301,16 @@ async def generate(
     first text part; Gemini never receives them — see ``chat_pipeline``)."""
     system = prompt.system(task, deps.ai.provider.name, **vars)
     user_text = prompt.user(task, **vars)
-    return await deps.ai.generate(
-        task=task, parts=[*lead, Part.of_text(user_text), *media], system=system,
-        schema=TASK_SCHEMA[task], pages=pages, is_pdf=is_pdf, request_id=deps.request_id,
-        hints=hints, deadline_at=deadline_at,
-    )  # fmt: skip
+    try:
+        return await deps.ai.generate(
+            task=task, parts=[*lead, Part.of_text(user_text), *media], system=system,
+            schema=TASK_SCHEMA[task], pages=pages, is_pdf=is_pdf, request_id=deps.request_id,
+            hints=hints, deadline_at=deadline_at,
+        )  # fmt: skip
+    except Exception:
+        if task in FAST_TASKS:
+            deps.fast_call_failures.append(task)
+        raise
 
 
 @dataclass
@@ -425,6 +438,19 @@ def is_sample_paper(deps: PipelineDeps, demo_sample_id: str | None, media: Seque
     return deps.fixtures.match_dhash(first, limit, kind="document") is not None
 
 
+async def sample_paper(
+    deps: PipelineDeps, demo_sample_id: str | None, media: Sequence[Part]
+) -> bool:
+    """``is_sample_paper`` with the cheap answers first (CL-104): only the mock's dHash match
+    needs the thread pool, so a ``demo_sample_id`` or a live provider never queues for one of
+    the ``MAX_PARALLEL_IMAGE_WORK`` slots."""
+    if demo_sample_id:
+        return True
+    if deps.ai.provider.name is not Provider.mock:
+        return False
+    return await offload(is_sample_paper, deps, demo_sample_id, media)
+
+
 def analysis_today(now: datetime, state: str | None, *, sample: bool) -> date:
     """The day dates and urgency are computed from: ``DEMO_AS_OF`` for sample papers (their
     printed dates are fixed), the user's local day on the real clock (``now``) otherwise."""
@@ -468,7 +494,9 @@ def prepare_upload(req: AnalyzeRequest, deps: PipelineDeps) -> PreparedUpload:
         pngs = [fixture.page_png(n) for n in range(1, fixture.manifest.pages + 1)]
         return PreparedUpload(
             media=[Part.of_bytes(png, "image/png") for png in pngs], is_pdf=False,
-            pages_received=len(pngs), page_sizes=[redaction.image_size(png) for png in pngs],
+            pages_received=len(pngs),
+            # Header-only sizes (CL-104): a full decode of each sample page cost ~10 ms here.
+            page_sizes=[fixture.page_size(n) for n in range(1, fixture.manifest.pages + 1)],
         )  # fmt: skip
     decoded = uploads.decode_pages(req.pages, deps.settings)
     if decoded.is_pdf:
@@ -714,7 +742,9 @@ async def masked_rerun(
         for number, part in enumerate(upload.media, 1):
             boxes = plan.boxes_by_page.get(number)
             if boxes and part.data is not None:
-                burned = redaction.mask_regions(part.data, part.mime_type or "image/png", boxes)
+                burned = await offload(
+                    redaction.mask_regions, part.data, part.mime_type or "image/png", boxes
+                )
                 media.append(Part.of_bytes(burned.data, burned.mime_type))
             else:
                 media.append(part)
@@ -772,11 +802,39 @@ def translation_confidence(detected: str, target: str, lang: LanguageFacts) -> C
     return Confidence.medium
 
 
+def wants_thumbnails(req: AnalyzeRequest, upload: PreparedUpload) -> bool:
+    return bool(upload.is_pdf and req.include_page_thumbnails and upload.pdf_bytes)
+
+
 def page_thumbnails(req: AnalyzeRequest, upload: PreparedUpload) -> list[PageThumbnail] | None:
     """PDF pages rasterized in memory for the crops (API_CONTRACT §3.5); images → ``None``."""
-    if not (upload.is_pdf and req.include_page_thumbnails and upload.pdf_bytes):
+    if not wants_thumbnails(req, upload) or upload.pdf_bytes is None:
         return None
     return pdf_pages.rasterize(upload.pdf_bytes, max_pages=upload.pages_received)
+
+
+ThumbnailJob = asyncio.Task[list[PageThumbnail] | None]
+
+
+def start_thumbnails(req: AnalyzeRequest, upload: PreparedUpload) -> ThumbnailJob | None:
+    """PDF thumbnails rasterize in the thread pool while the model reads (CL-104): they are
+    awaited only when the result is built (``RequestContext.join_thumbnails``). ``None`` when the
+    request wants none, so nothing queues for an image slot."""
+    if not wants_thumbnails(req, upload):
+        return None
+    return asyncio.create_task(offload(page_thumbnails, req, upload))
+
+
+def drop_thumbnails(job: ThumbnailJob | None) -> None:
+    """The request ended without the result needing the job: cancel it if it still runs (the
+    worker thread finishes its page on its own), or mark its error retrieved so asyncio never
+    logs it."""
+    if job is None:
+        return
+    if not job.done():
+        job.cancel()
+    elif not job.cancelled():
+        job.exception()
 
 
 # ----------------------------------------------------------------------------- §11 helpers
@@ -1006,6 +1064,15 @@ class RequestContext:
     demo: bool
     thumbnails: list[PageThumbnail] | None = None
     """PDF page thumbnails, rasterized off the event loop (``page_thumbnails``)."""
+    thumbnails_job: ThumbnailJob | None = None
+    """The running rasterization (``start_thumbnails``); ``join_thumbnails`` collects it."""
+
+    async def join_thumbnails(self) -> list[PageThumbnail] | None:
+        """Wait for the PDF thumbnails (they ran alongside the model call) — once."""
+        if self.thumbnails_job is not None:
+            job, self.thumbnails_job = self.thumbnails_job, None
+            self.thumbnails = await job
+        return self.thumbnails
 
 
 def finish_meta(
@@ -1090,20 +1157,76 @@ def unreadable_result(
 
 
 async def run_analysis(req: AnalyzeRequest, deps: PipelineDeps) -> AnalysisResult:
-    """The document pipeline (module docstring; AI_PROMPTS §11)."""
+    """The document pipeline (module docstring; AI_PROMPTS §11), answered from the app's
+    sample-paper cache when the request is an eligible repeat, or from an identical request's
+    reading that is running right now (``sample_cache``; CL-104)."""
     started = time.perf_counter()
+    cache = deps.sample_cache if sample_cache.eligible(req, deps.settings) else None
+    if cache is None:
+        return await analyze_upload(req, deps, started)
+    key = sample_cache.cache_key(
+        req, deps.settings, data_use_tier=deps.data_use_tier,
+        today=deadline_rules.local_today(deps.clock(), req.state),
+    )  # fmt: skip
+    route = sample_cache.HIT_ROUTE
+    answer = cache.get(key)
+    if answer is None and (flight := cache.flight(key)) is not None:
+        # Single flight: wait for that reading (shielded: this request's own cancel must not
+        # cancel it); ``None`` means it failed, so this request reads on its own below.
+        route = sample_cache.SHARED_ROUTE
+        answer = await asyncio.shield(flight)
+    if answer is not None:
+        latency = elapsed_ms(started)
+        log_event(request_id=deps.request_id, route=route, latency_ms=latency)
+        return sample_cache.fresh_copy(
+            answer, request_id=deps.request_id, analysis_id=req.analysis_id or str(uuid.uuid4()),
+            created_at=deps.clock(), latency_ms=latency,
+        )  # fmt: skip
+    flight = cache.take_off(key)
+    try:
+        result = await analyze_upload(req, deps, started)
+    except BaseException:  # an error or a cancel: every waiter reads on its own
+        cache.land(key, flight, None)
+        raise
+    cache.land(key, flight, result)
+    if not deps.fast_call_failures:  # a quietly failed FAST call: not worth repeating
+        cache.put(key, result)
+    return result
+
+
+async def analyze_upload(req: AnalyzeRequest, deps: PipelineDeps, started: float) -> AnalysisResult:
+    """Upload validation and redaction, then the reading; PDF thumbnails rasterize alongside."""
     deadline_at = deps.ai.request_deadline()
     upload = await offload(prepare_upload, req, deps)
     uploads.check_inline_budget(upload.media, deps.settings)
+    thumbnails = start_thumbnails(req, upload)
+    try:
+        return await analyze_prepared(
+            req, deps, upload, started=started, deadline_at=deadline_at, thumbnails=thumbnails
+        )
+    finally:
+        drop_thumbnails(thumbnails)
+
+
+async def analyze_prepared(
+    req: AnalyzeRequest,
+    deps: PipelineDeps,
+    upload: PreparedUpload,
+    *,
+    started: float,
+    deadline_at: datetime,
+    thumbnails: ThumbnailJob | None,
+) -> AnalysisResult:
+    """Model reading → checks → result (AI_PROMPTS §11)."""
     now = deps.clock()
     # Sample papers print fixed dates: their dates and urgency run as of DEMO_AS_OF (demo/as_of).
-    sample = await offload(is_sample_paper, deps, req.demo_sample_id, upload.media)
+    sample = await sample_paper(deps, req.demo_sample_id, upload.media)
     today = analysis_today(now, req.state, sample=sample)
     lang = language_facts(deps, req.target_language)
     t = translator(deps, req.target_language)
     rc = RequestContext(
         req, deps, upload, lang, t, started, demo_of(deps, req.demo_sample_id),
-        thumbnails=await offload(page_thumbnails, req, upload),
+        thumbnails_job=thumbnails,
     )  # fmt: skip
     hints = hints_for(demo_sample_id=req.demo_sample_id, target_language=req.target_language)
     vars = analysis_vars(req, deps, page_count=upload.pages_received, today=today, sample=sample)
@@ -1123,6 +1246,7 @@ async def run_analysis(req: AnalyzeRequest, deps: PipelineDeps) -> AnalysisResul
         pages_received=upload.pages_received,
     )  # fmt: skip
     if not quality.readable:
+        await rc.join_thumbnails()
         return unreadable_result(rc, reading, paper, quality, warnings)
 
     # §11.8 detection first (no FAST call is spent on output that would be discarded).
@@ -1242,7 +1366,7 @@ async def run_analysis(req: AnalyzeRequest, deps: PipelineDeps) -> AnalysisResul
         today=ctx.today, t=t, unverified=checked.unverified, scam_risk=scam_out.scam_risk,
     )  # fmt: skip
     code_flags.extend(urg.red_flags)
-    # openai_compat: a paper already in the reader's language is its own translation.
+    # A live model: a paper already in the reader's language is its own translation (CL-104).
     out = compat_runtime.same_language_pages(
         deps.settings, out, paper, detected=detected, target=req.target_language
     )
@@ -1499,6 +1623,7 @@ async def finish_analysis(
     ]  # fmt: skip
     translated_pages = {p.page for p in out.translated_pages if p.text.strip()}
     partial = upload_partial(rc, paper, translated_pages)
+    await rc.join_thumbnails()
     meta, secondary, final = finish_meta(
         rc, outcome, mode, detected=detected, warnings=warnings, translation_partial=partial
     )

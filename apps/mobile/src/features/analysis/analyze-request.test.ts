@@ -165,6 +165,47 @@ describe('runAnalysis against a mocked client', () => {
     expect(out.result.summary.title.length).toBeGreaterThan(0);
   });
 
+  it.each(['timeout', 'upstream_unavailable', 'quota_exhausted'] as const)(
+    'a sample that fails with %s shows the bundled result at once (CL-104)',
+    async (code) => {
+      const { client } = fakeClient(async () => {
+        throw new ApiError({ code, status: code === 'timeout' ? 0 : code === 'quota_exhausted' ? 429 : 503 });
+      });
+      const out = await runAnalysis({ client, pages: [], ctx: ctx({ demoSampleId: 'medicaid_address_confirmation', targetLanguage: 'en' }) });
+      expect(out.offlineSample).toBe(true);
+      expect(out.result.analysis_id).toBe(ctx().analysisId);
+    },
+  );
+
+  it("the user's Cancel on a sample is a cancel, never the bundled result", async () => {
+    const ac = new AbortController();
+    const { client } = fakeClient(async () => {
+      ac.abort(); // Cancel while the request is in flight: the client rejects with code 'timeout'
+      throw new ApiError({ code: 'timeout', status: 0, message: 'aborted' });
+    });
+    await expect(
+      runAnalysis({ client, pages: [], signal: ac.signal, ctx: ctx({ demoSampleId: 'medicaid_address_confirmation', targetLanguage: 'en' }) }),
+    ).rejects.toMatchObject({ code: 'timeout' });
+  });
+
+  it('a sample with any other error still shows that error', async () => {
+    const { client } = fakeClient(async () => {
+      throw new ApiError({ code: 'content_blocked', status: 422 });
+    });
+    await expect(
+      runAnalysis({ client, pages: [], ctx: ctx({ demoSampleId: 'medicaid_address_confirmation', targetLanguage: 'en' }) }),
+    ).rejects.toMatchObject({ code: 'content_blocked' });
+  });
+
+  it('a real scan that times out is an error, never a recorded result', async () => {
+    const { client } = fakeClient(async () => {
+      throw new ApiError({ code: 'timeout', status: 0 });
+    });
+    await expect(runAnalysis({ client, pages: [page({ masks: [] })], ctx: ctx({ platform: 'ios' }) })).rejects.toMatchObject({
+      code: 'timeout',
+    });
+  });
+
   it('never fakes a real scan when offline', async () => {
     const { client } = fakeClient(async () => {
       throw new ApiError({ code: 'network', status: 0 });

@@ -11,6 +11,11 @@
 // gets the finished JPEG of that very original instead of re-reading the deleted file; it is kept
 // only while the page is in the session. A shared or finished job always returns the caller's own
 // hidden parts (boxes drawn while the page was being prepared are never dropped).
+// Web (CL-104): picked photos live in memory (no temp file to delete), but the session's page is
+// swapped to the compressed JPEG the same way, so S5's on-arrival pass leaves nothing for "Read
+// this paper" to do.
+
+import { Platform } from 'react-native';
 
 import type { MaskRect } from '@/api/types';
 import { deleteCaptureTemp, isCaptureTemp, normaliseMask, toDataUrl, toJpegBase64, type ImageInput } from '@/lib/image';
@@ -63,19 +68,22 @@ function forCaller(page: CapturedPage, source: CapturedPage, out: CapturedPage):
 }
 
 /**
- * The page's temp original is no longer needed: point the session's page (if it still shows that
- * very file, unchanged rotation) at the compressed data, then delete the file. Masks drawn in the
- * meantime are kept. Native only (web pages live in memory).
+ * The page's original is no longer needed: point the session's page (if it still shows that very
+ * file, unchanged rotation) at the compressed data, then delete a native temp file. Masks drawn in
+ * the meantime are kept. Web photos (in memory, nothing to delete) get the same swap (CL-104).
  */
 function releaseTempSource(original: CapturedPage, compressed: CapturedPage): void {
-  if (!isCaptureTemp(original.uri)) return;
+  const temp = isCaptureTemp(original.uri);
+  const webPhoto =
+    Platform.OS === 'web' && original.source !== 'sample' && original.mimeType !== 'application/pdf' && !original.uri.startsWith('data:');
+  if (!temp && !webPhoto) return;
   const session = useSession.getState();
   const current = session.pages.find((p) => p.id === original.id);
   if (current) released.set(jobKey(original), { source: original, out: compressed });
   if (current && current.uri === original.uri && current.rotation === original.rotation) {
     session.updatePage(original.id, { ...compressed, masks: original.rotation ? compressed.masks : current.masks });
   }
-  deleteCaptureTemp(original.uri);
+  if (temp) deleteCaptureTemp(original.uri);
 }
 
 /** Resize to 1600 px max edge, JPEG 0.8, EXIF stripped, rotation baked in (→ `rotation: 0`).

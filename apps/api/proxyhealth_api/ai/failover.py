@@ -3,8 +3,11 @@
 ``AIService.generate`` applies the per-request budget (≤ 3 slot attempts, ``FAILOVER_DEADLINE_S``),
 the D-07 transitions (429 rotation, 503/504 same-slot retry, 500/502 next slot, 400 abort,
 401/403 disable), the degraded path (``quality="degraded"``, ``warnings=[degraded_model]``) and the
-result checks (blocked → 422, incomplete → ``SchemaFallbackNeeded`` / 502). Every attempt logs
-allow-listed fields only — never content, never a key.
+result checks (blocked → 422, incomplete → ``SchemaFallbackNeeded`` / 502). The deadline gates
+the *start* of each slot attempt; each Gemini call then runs at most ``UPSTREAM_TIMEOUT_S`` and
+never past ``deadline + UPSTREAM_TIMEOUT_S`` (CL-104), the end the app's wait assumes
+(``Settings.client_timeouts``), so the SDK's internal timeout retry can no longer double one call.
+Every attempt logs allow-listed fields only — never content, never a key.
 """
 
 import asyncio
@@ -37,6 +40,9 @@ from proxyhealth_api.settings import Settings
 MAX_SLOT_ATTEMPTS = 3
 SAME_SLOT_RETRY_DELAY_S = 1.5
 UPSTREAM_UNAVAILABLE_RETRY_AFTER_S = 30
+# The shortest bound one Gemini call gets (``AIService.call_bound_s``; CL-104). Reached only by a
+# call that starts after ``deadline + UPSTREAM_TIMEOUT_S - 1 s``, i.e. after the app gave up.
+MIN_CALL_BOUND_S = 1.0
 DEFAULT_QUOTA_RETRY_AFTER_S = 60
 
 # AI_PROMPTS §9.4: an upstream 400 that names the schema → two-call fallback (analyze_single).
@@ -200,14 +206,15 @@ class AIService:
         deadline_at: datetime | None = None,
     ) -> GenerateOutcome:
         cfg = route(task, pages=pages, is_pdf=is_pdf, degraded=False, settings=self.settings)
-        call = _Call(task, parts, system, schema, request_id, hints)
         if self.keypool is None or self.provider.name is Provider.mock:
+            call = _Call(task, parts, system, schema, request_id, hints, deadline_at)
             slot_index = None if self.provider.name is Provider.mock else 0
             res = await self._invoke(call, cfg, slot_index)
             return self._finish(task, res, cfg, slot_index, 1, ModelQuality.full, [])
 
         keypool = self.keypool
         deadline = deadline_at if deadline_at is not None else self.request_deadline()
+        call = _Call(task, parts, system, schema, request_id, hints, deadline)
         attempts = 0
         tried: set[int] = set()
         failures: list[str] = []
@@ -319,25 +326,45 @@ class AIService:
                     )  # fmt: skip
                 raise _NextSlot("5xx") from None
 
+    def call_bound_s(self, deadline_at: datetime | None) -> float | None:
+        """Seconds one Gemini call may run (CL-104): ``UPSTREAM_TIMEOUT_S``, and never past
+        ``deadline_at + UPSTREAM_TIMEOUT_S`` (at least ``MIN_CALL_BOUND_S``).
+
+        That end is the one ``Settings.client_timeouts`` gives the app: the deadline only stops
+        new attempts from *starting*, so the last call may start just before it and still run its
+        own timeout. A call that starts before the deadline therefore always gets the full
+        ``UPSTREAM_TIMEOUT_S`` — the D-06 two-call fallback, the §11.8 re-run, the degraded
+        attempt and the FAST calls after a long reading included. What the bound stops is the
+        SDK's own timeout retry (google-genai retries ``httpx.TimeoutException``,
+        ``RETRY_ATTEMPTS``; it cannot be switched off on its own), which could run one hung call
+        to about twice ``UPSTREAM_TIMEOUT_S``. ``None`` (no bound) for every other provider: mock
+        has nothing to bound and ``openai_compat`` keeps its own "too slow" budget (§4.7)."""
+        if deadline_at is None or self.provider.name is not Provider.gemini:
+            return None
+        upstream = float(self.settings.upstream_timeout_s)
+        return max(MIN_CALL_BOUND_S, min(upstream, self.remaining_s(deadline_at) + upstream))
+
     async def _invoke(
         self, call: "_Call", cfg: RouteConfig, slot_index: int | None
     ) -> StructuredResult:
         """One provider call with the content-free upstream log line (ARCHITECTURE §2.1)."""
         t0 = time.monotonic()
+        bound = self.call_bound_s(call.deadline_at)
         try:
-            res = await self.provider.generate_structured(
-                task=call.task,
-                tier=cfg.tier,
-                parts=call.parts,
-                system=call.system,
-                schema=call.schema,
-                thinking=cfg.thinking,
-                media_resolution=cfg.media_resolution,
-                max_output_tokens=cfg.max_output_tokens,
-                request_id=call.request_id,
-                slot_index=slot_index,
-                hints=call.hints,
-            )
+            async with asyncio.timeout(bound):  # ``None``: no bound
+                res = await self.provider.generate_structured(
+                    task=call.task,
+                    tier=cfg.tier,
+                    parts=call.parts,
+                    system=call.system,
+                    schema=call.schema,
+                    thinking=cfg.thinking,
+                    media_resolution=cfg.media_resolution,
+                    max_output_tokens=cfg.max_output_tokens,
+                    request_id=call.request_id,
+                    slot_index=slot_index,
+                    hints=call.hints,
+                )
         except Exception as exc:
             code = status_of(exc) or getattr(exc, "status", None)
             log_event(
@@ -436,3 +463,6 @@ class _Call:
     schema: type[BaseModel]
     request_id: str
     hints: Mapping[str, str] | None
+    deadline_at: datetime | None = None
+    """The request's deadline (``AIService.call_bound_s``: a Gemini call ends by it plus
+    ``UPSTREAM_TIMEOUT_S``)."""

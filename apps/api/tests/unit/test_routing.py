@@ -7,6 +7,7 @@ from proxyhealth_api.ai.provider import Task
 from proxyhealth_api.ai.routing import (
     DEGRADABLE_TASKS,
     FAST_TASKS,
+    PAGE_DEPENDENT,
     PRO_TASKS,
     TABLE,
     RouteConfig,
@@ -148,3 +149,77 @@ def test_route_is_pure_and_frozen() -> None:
     cfg = route(Task.chat, settings=_settings())
     with pytest.raises(AttributeError):
         cfg.tier = ModelTier.pro  # type: ignore[misc]
+
+
+# ------------------------------------------------- ANALYZE_THINKING (D-04 amendment, CL-104)
+
+LEVELS = [ThinkingLevel.high, ThinkingLevel.medium, ThinkingLevel.low, ThinkingLevel.minimal]
+
+
+@pytest.mark.parametrize("task", sorted(PAGE_DEPENDENT))
+@pytest.mark.parametrize("level", LEVELS)
+@pytest.mark.parametrize("pages", [1, 9])
+@pytest.mark.parametrize("model", [PRO, FAST])
+def test_analyze_thinking_matrix(
+    task: Task, level: ThinkingLevel, pages: int, model: str
+) -> None:
+    """ANALYZE_THINKING × pages × MODEL_PRO: the page rule only lowers ``high`` (D-06), and a
+    ``gemini-3.8*`` model never receives ``minimal`` (D-04)."""
+    s = _settings(analyze_thinking=level.value, model_pro=model)
+    expected = level
+    if pages > 8 and level is ThinkingLevel.high:
+        expected = ThinkingLevel.medium
+    if expected is ThinkingLevel.minimal and model.startswith("gemini-3.8"):
+        expected = ThinkingLevel.low
+    cfg = route(task, pages=pages, settings=s)
+    assert cfg.thinking is expected
+    assert cfg.model_id == model and cfg.tier is ModelTier.pro
+
+
+def test_low_analyze_thinking_stays_low_on_a_long_paper() -> None:
+    s = _settings(analyze_thinking="low")
+    assert route(Task.analyze_single, pages=9, settings=s).thinking is ThinkingLevel.low
+    assert route(Task.analyze_single, pages=12, settings=s).thinking is ThinkingLevel.low
+
+
+def test_minimal_analyze_thinking_becomes_low_on_gemini_38() -> None:
+    s = _settings(analyze_thinking="minimal")
+    assert route(Task.analyze_single, settings=s).thinking is ThinkingLevel.low
+    lite = _settings(analyze_thinking="minimal", model_pro=FAST)
+    assert route(Task.analyze_single, settings=lite).thinking is ThinkingLevel.minimal
+
+
+@pytest.mark.parametrize("task", [Task.transcribe, Task.troubleshoot, Task.chat, Task.tag])
+def test_analyze_thinking_leaves_other_tasks_alone(task: Task) -> None:
+    assert route(task, settings=_settings(analyze_thinking="low")) == route(
+        task, settings=_settings()
+    )
+
+
+@pytest.mark.parametrize("task", sorted(PAGE_DEPENDENT))
+@pytest.mark.parametrize("analyze", LEVELS)
+@pytest.mark.parametrize("degraded", LEVELS)
+def test_degraded_page_dependent_task_never_thinks_more_than_analyze_thinking(
+    task: Task, analyze: ThinkingLevel, degraded: ThinkingLevel
+) -> None:
+    """Review finding 9: the degraded level is capped at ``ANALYZE_THINKING`` (the fallback must
+    not run slower than the main path), on the fast model (``minimal`` allowed there)."""
+    s = _settings(analyze_thinking=analyze.value, model_pro_degraded_thinking=degraded.value)
+    cfg = route(task, degraded=True, settings=s)
+    order = [ThinkingLevel.minimal, ThinkingLevel.low, ThinkingLevel.medium, ThinkingLevel.high]
+    assert cfg.thinking is order[min(order.index(analyze), order.index(degraded))]
+    assert cfg.model_id == FAST and cfg.tier is ModelTier.fast
+
+
+def test_degraded_defaults_are_unchanged() -> None:
+    # ANALYZE_THINKING=high (default): the degraded level is MODEL_PRO_DEGRADED_THINKING as before.
+    cfg = route(Task.analyze_single, degraded=True, settings=_settings())
+    assert cfg.thinking is ThinkingLevel.medium
+    s = _settings(analyze_thinking="low", model_pro_degraded_thinking="medium")
+    assert route(Task.analyze_single, degraded=True, settings=s).thinking is ThinkingLevel.low
+
+
+@pytest.mark.parametrize("task", [Task.transcribe, Task.troubleshoot])
+def test_other_degraded_pro_tasks_keep_the_degraded_level(task: Task) -> None:
+    s = _settings(analyze_thinking="low", model_pro_degraded_thinking="medium")
+    assert route(task, degraded=True, settings=s).thinking is ThinkingLevel.medium

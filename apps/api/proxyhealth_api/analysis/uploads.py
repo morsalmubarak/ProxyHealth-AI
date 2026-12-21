@@ -23,6 +23,7 @@ from dataclasses import dataclass
 import pypdfium2 as pdfium
 
 from proxyhealth_api.ai.provider import Part
+from proxyhealth_api.analysis.pdf_pages import PDFIUM_LOCK
 from proxyhealth_api.contracts.common import MaskRect, PageInput, Rotation
 from proxyhealth_api.contracts.enums import ErrorCode
 from proxyhealth_api.errors import ApiError
@@ -90,15 +91,17 @@ def sniff_mime(data: bytes) -> str | None:
 
 
 def pdf_page_count(data: bytes) -> int:
-    """Page count of a PDF held in memory (pypdfium2); ``400 invalid_request`` if unreadable."""
-    try:
-        doc = pdfium.PdfDocument(data)
-    except Exception as exc:  # pdfium raises its own error types
-        raise ApiError(ErrorCode.invalid_request, 400, "The PDF could not be opened.") from exc
-    try:
-        return len(doc)
-    finally:
-        doc.close()
+    """Page count of a PDF held in memory (pypdfium2); ``400 invalid_request`` if unreadable.
+    Holds ``pdf_pages.PDFIUM_LOCK``: pdfium is not thread-safe (CL-104)."""
+    with PDFIUM_LOCK:
+        try:
+            doc = pdfium.PdfDocument(data)
+        except Exception as exc:  # pdfium raises its own error types
+            raise ApiError(ErrorCode.invalid_request, 400, "The PDF could not be opened.") from exc
+        try:
+            return len(doc)
+        finally:
+            doc.close()
 
 
 def decode_base64(value: str, position: int) -> bytes:

@@ -2,8 +2,9 @@
 free-ai-providers §4.6; AI_PROMPTS §9.4, §11.9).
 
 A local model needs minutes per paper (≈ 34 s to read a page, then ≈ 19 tokens/s), so three
-pipeline steps designed for Gemini's much shorter calls are adjusted here.
-Gemini and the mock never reach these paths, so their behaviour and fixtures are unchanged:
+pipeline steps designed for Gemini's much shorter calls are adjusted here. The mock never reaches
+these paths, so its behaviour and fixtures are unchanged; Gemini shares ``same_language_pages``
+only (CL-104: skipping the copy of a same-language page saves about 2 s of output):
 
 * ``check_fallback_budget`` — the D-06 two-call fallback (transcribe, then explain), and the
   §11.8 injection re-run (a second ``analyze_single``, or ``explain``, with the hit blocks
@@ -138,7 +139,9 @@ def _lines(text: str) -> list[str]:
 def same_language_pages(
     settings: Settings, out: AnalysisModelOut, paper: Transcript, *, detected: str, target: str
 ) -> AnalysisModelOut:
-    """``openai_compat`` only, when the detected language is the target language. For each page
+    """Every live provider (not the mock, whose recorded fixtures stay as they are), when the
+    detected language is the target language. ``analyze.md`` Step 4 asks the model to leave
+    ``translated_pages`` empty then (CL-104), so the transcript is the translation. For each page
     with text, the model's page text is compared with the page's transcript (its blocks' text, in
     block order, masks applied):
 
@@ -150,8 +153,8 @@ def same_language_pages(
       passage survives.
 
     The contact scrub, printed-date forms and ``translation_partial`` then run on the result as
-    on any translation. Other providers, other languages and blank pages are returned as is."""
-    if settings.ai_provider != "openai_compat" or _base(detected) != _base(target):
+    on any translation. The mock, other languages and blank pages are returned as is."""
+    if settings.ai_provider == "mock" or _base(detected) != _base(target):
         return out
     by_page: dict[int, list[TranslatedPage]] = {}
     for item in out.translated_pages:

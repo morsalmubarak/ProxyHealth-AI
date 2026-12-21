@@ -205,14 +205,53 @@ async def test_a_real_rewrite_is_kept_and_still_scrubbed(tmp_path: Path) -> None
     assert text.startswith("Confirme su dirección") and "703-555-0142" not in text
 
 
-async def test_other_languages_and_other_providers_keep_the_model_text(tmp_path: Path) -> None:
+async def test_other_languages_and_the_mock_keep_the_model_text(tmp_path: Path) -> None:
     stub = [TranslatedPage(page=1, text=BANNER)]
     spanish = medicaid_out(detected_language="es", translated_pages=stub)
     res = await run_with(local(tmp_path), Provider.openai_compat, spanish)
     assert res.translated_text[0].text == BANNER
-    gemini = await run_with(make_settings(tmp_path), Provider.gemini,
+    # AI_PROVIDER=mock: the recorded fixtures are served exactly as recorded.
+    mocked = await run_with(make_settings(tmp_path), Provider.gemini,
                             medicaid_out(translated_pages=stub))  # fmt: skip
-    assert gemini.translated_text[0].text == BANNER
+    assert mocked.translated_text[0].text == BANNER
+
+
+# CL-104: ``analyze.md`` Step 4 asks a live model to leave ``translated_pages`` empty for a paper
+# already in the reader's language; Gemini now shares the openai_compat copy rules.
+
+
+def gemini(tmp_path: Path) -> Settings:
+    return make_settings(tmp_path, ai_provider="gemini")
+
+
+async def test_same_language_on_gemini_empty_pages_become_the_transcript(tmp_path: Path) -> None:
+    res = await run_with(gemini(tmp_path), Provider.gemini, medicaid_out(translated_pages=[]))
+    assert [p.page for p in res.translated_text] == [1]
+    assert res.translated_text[0].text == page_text(res)
+    assert WarningCode.translation_partial not in res.warnings
+    first_line = medicaid_out().blocks[0].text.split("\n")[0]  # a copied stub of the page
+    stub = medicaid_out(translated_pages=[TranslatedPage(page=1, text=first_line)])
+    stubbed = await run_with(gemini(tmp_path), Provider.gemini, stub)
+    assert stubbed.translated_text == res.translated_text
+
+
+async def test_gemini_other_language_keeps_the_model_text(tmp_path: Path) -> None:
+    stub = [TranslatedPage(page=1, text=BANNER)]
+    spanish = medicaid_out(detected_language="es", translated_pages=stub)
+    res = await run_with(gemini(tmp_path), Provider.gemini, spanish)
+    assert res.translated_text[0].text == BANNER
+
+
+async def test_gemini_bilingual_page_keeps_the_translated_passage(tmp_path: Path) -> None:
+    fx = medicaid_out()
+    blocks = [*fx.blocks, fx.blocks[-1].model_copy(update={"id": "b-es", "text": NOTICE_ES})]
+    page = [ln for b in fx.blocks for ln in b.text.split("\n") if ln.strip()]
+    model = "\n".join([*page, NOTICE_EN])
+    out = medicaid_out(blocks=blocks, translated_pages=[TranslatedPage(page=1, text=model)])
+    res = await run_with(gemini(tmp_path), Provider.gemini, out)
+    text = res.translated_text[0].text
+    assert NOTICE_EN in text and NOTICE_ES not in text
+    assert WarningCode.translation_partial not in res.warnings
 
 
 def test_same_language_pages_unit_rules(tmp_path: Path) -> None:

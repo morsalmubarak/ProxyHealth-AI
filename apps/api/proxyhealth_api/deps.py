@@ -13,6 +13,7 @@ if TYPE_CHECKING:
     from proxyhealth_api.ai.failover import AIService
     from proxyhealth_api.ai.keypool import KeyPool
     from proxyhealth_api.ai.provider import AIProvider
+    from proxyhealth_api.analysis.sample_cache import SampleCache
     from proxyhealth_api.demo.fixtures import FixtureStore
     from proxyhealth_api.feedback.store import FeedbackStore
     from proxyhealth_api.packs.base import BasePack, LanguageTable
@@ -74,6 +75,12 @@ def get_fixtures(request: Request) -> "FixtureStore":
 def get_feedback_store(request: Request) -> "FeedbackStore":
     store: FeedbackStore = request.app.state.feedback_store
     return store
+
+
+def get_sample_cache(request: Request) -> "SampleCache | None":
+    """The app's sample-paper result cache (CL-104); ``None`` on an app built without one."""
+    cache: SampleCache | None = getattr(request.app.state, "sample_cache", None)
+    return cache
 
 
 def get_request_id(request: Request) -> str:

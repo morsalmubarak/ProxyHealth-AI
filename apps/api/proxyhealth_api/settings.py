@@ -194,6 +194,10 @@ class Settings(BaseSettings):
     model_pro: str = "gemini-3.8-flash"
     model_fast: str = "gemini-3.5-flash-lite"
     model_pro_degraded_thinking: ThinkingLevel = ThinkingLevel.medium
+    # D-04 amendment (CL-104): thinking level of the page-dependent pro tasks (``analyze_single``,
+    # ``explain``). ``high`` until ``scripts/eval_golden.py`` passes the D-16 gate on a lower one;
+    # the D-06 page rule only lowers it (``high`` → ``medium`` above 8 pages).
+    analyze_thinking: ThinkingLevel = ThinkingLevel.high
     allow_degraded: bool = True
     analysis_mode: Literal["auto", "single", "two_call"] = "auto"
     # AI_PROVIDER=openai_compat (free-ai-providers §4.2). Model ids come only from these two.

@@ -2,6 +2,8 @@
 scripted fake provider, an injected clock and a recorded ``sleep`` (AI_PROMPTS §8.4). WP1 lane 1B.
 No network; the SDK's real ``errors.ClientError``/``ServerError`` are raised by the fake."""
 
+import asyncio
+import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -768,6 +770,142 @@ async def test_gemini_timeout_still_upstream_unavailable_default_key(tmp_path: P
     with pytest.raises(ApiError) as late:
         await call(h2, Task.explain, deadline_at=deadline)
     assert late.value.user_message_key == "err.upstream_unavailable"
+
+
+# ------------------------------- per-call bound: UPSTREAM_TIMEOUT_S, ends by deadline + it (CL-104)
+
+
+class SleepyProvider(FakeProvider):
+    """Answers after ``delay_s`` of real time (a hung upstream call when the delay is long);
+    ``delays`` gives each call its own delay, in order."""
+
+    def __init__(self, delay_s: float, script: Script, *, delays: Sequence[float] = ()) -> None:
+        super().__init__(script)
+        self.delay_s = delay_s
+        self.delays = list(delays)
+        self.started = 0
+
+    async def generate_structured(self, **kwargs: Any) -> StructuredResult:
+        self.started += 1
+        await asyncio.sleep(self.delays.pop(0) if self.delays else self.delay_s)
+        return await super().generate_structured(**kwargs)
+
+
+def real_clock_service(
+    tmp_path: Path, provider: FakeProvider, *, deadline_s: int, upstream_s: int = 90
+) -> tuple[AIService, KeyPool]:
+    keys = [KeySlotConfig(key=SecretStr(f"AIzaSy-test-key-{i}-Q{i}A{i}"), project=f"p{i}",
+                          billing=True) for i in range(2)]  # fmt: skip
+    settings = Settings(
+        _env_file=None, ai_provider="gemini", gemini_keys=keys, var_dir=tmp_path / "var",
+        failover_deadline_s=deadline_s, upstream_timeout_s=upstream_s, model_pro=PRO,
+        model_fast=FAST,
+    )  # fmt: skip
+    keypool = KeyPool.from_settings(settings, lambda: datetime.now(UTC))
+    return AIService(provider, keypool, settings), keypool
+
+
+async def test_a_hung_gemini_call_ends_at_upstream_timeout(tmp_path: Path) -> None:
+    # The SDK's own timeout retry could run this call to about 2 × UPSTREAM_TIMEOUT_S.
+    provider = SleepyProvider(5.0, [ok(), ok()])
+    service, keypool = real_clock_service(tmp_path, provider, deadline_s=1, upstream_s=1)
+    t0 = time.monotonic()
+    with pytest.raises(ApiError) as info:
+        await service.generate(
+            task=Task.chat, parts=[Part.of_text("x")], system="s", schema=RewriteOut,
+            request_id="r", deadline_at=service.request_deadline(),
+        )  # fmt: skip
+    elapsed = time.monotonic() - t0
+    assert 0.9 <= elapsed < 2.5, elapsed  # was ~5 s (and up to 2 × UPSTREAM_TIMEOUT_S live)
+    assert info.value.status == 503 and info.value.code is ErrorCode.upstream_unavailable
+    assert provider.started == 1 and provider.calls == []  # cut mid-call; the deadline passed
+    assert keypool.summary().healthy == 2  # a timeout records an error, never a cooldown
+
+
+async def test_a_call_started_before_the_deadline_gets_its_full_timeout(tmp_path: Path) -> None:
+    # Review finding 1: a long first call (a reading cut at the output cap), then a second call of
+    # the same request (the D-06 explain call, the §11.8 re-run, a FAST tag call) that starts
+    # just before the deadline. The app waits deadline + UPSTREAM_TIMEOUT_S + margin
+    # (``client_timeouts``), so the second call must not be cut at the deadline.
+    provider = SleepyProvider(0.0, [ok(), ok()], delays=[0.5, 1.3])
+    service, _ = real_clock_service(tmp_path, provider, deadline_s=1, upstream_s=2)
+    deadline = service.request_deadline()
+    for _ in range(2):
+        out = await service.generate(
+            task=Task.chat, parts=[Part.of_text("x")], system="s", schema=RewriteOut,
+            request_id="r", deadline_at=deadline,
+        )  # fmt: skip
+        assert out.attempts == 1 and out.quality is ModelQuality.full
+    assert service.remaining_s(deadline) < 0, "the second call answered after the deadline"
+    assert len(provider.calls) == 2
+
+
+async def test_the_bound_is_upstream_timeout_ending_by_deadline_plus_it(tmp_path: Path) -> None:
+    service, _ = real_clock_service(tmp_path, FakeProvider([]), deadline_s=240, upstream_s=150)
+    assert service.call_bound_s(service.request_deadline()) == pytest.approx(150.0)
+    near = datetime.now(UTC) + timedelta(seconds=20)  # starts before the deadline: full timeout
+    assert service.call_bound_s(near) == pytest.approx(150.0)
+    past = datetime.now(UTC) - timedelta(seconds=5)  # a same-slot retry just after the deadline
+    assert service.call_bound_s(past) == pytest.approx(145.0, abs=0.5)
+    gone = datetime.now(UTC) - timedelta(seconds=400)  # the app gave up long ago
+    assert service.call_bound_s(gone) == 1.0  # MIN_CALL_BOUND_S
+    assert service.call_bound_s(None) is None
+
+
+async def test_a_503_retry_after_the_deadline_still_gets_a_useful_bound(tmp_path: Path) -> None:
+    # Review finding 8: the same-slot retry after a 503 starts 1.5 s later, past the deadline; it
+    # is bounded by deadline + UPSTREAM_TIMEOUT_S, not cut to a doomed 1 s call.
+    clock = FakeClock()
+    keys = [KeySlotConfig(key=SecretStr("AIzaSy-test-key-0-Q0A0"), project="p0", billing=True)]
+    settings = Settings(
+        _env_file=None, ai_provider="gemini", gemini_keys=keys, var_dir=tmp_path / "var",
+        failover_deadline_s=100, upstream_timeout_s=90, model_pro=PRO, model_fast=FAST,
+    )  # fmt: skip
+    keypool = KeyPool.from_settings(settings, clock)
+    bounds: list[float | None] = []
+    service: AIService
+
+    def on_call() -> None:
+        bounds.append(service.call_bound_s(deadline))
+
+    async def sleep(seconds: float) -> None:
+        clock.advance(seconds)
+
+    service = AIService(FakeProvider([server_error(503), ok()], on_call=on_call), keypool,
+                        settings, clock=clock, sleep=sleep)  # fmt: skip
+    deadline = clock() + timedelta(seconds=1)  # the 503 comes 1 s before the deadline
+    out = await service.generate(
+        task=Task.chat, parts=[Part.of_text("x")], system="s", schema=RewriteOut,
+        request_id="r", deadline_at=deadline,
+    )  # fmt: skip
+    assert out.attempts == 1
+    assert bounds[0] == pytest.approx(90.0) and bounds[1] == pytest.approx(89.5)
+
+
+async def test_a_fast_gemini_call_is_unaffected_by_the_bound(tmp_path: Path) -> None:
+    provider = SleepyProvider(0.01, [ok()])
+    service, _ = real_clock_service(tmp_path, provider, deadline_s=1)
+    out = await service.generate(
+        task=Task.chat, parts=[Part.of_text("x")], system="s", schema=RewriteOut,
+        request_id="r", deadline_at=service.request_deadline(),
+    )  # fmt: skip
+    assert out.attempts == 1 and out.quality is ModelQuality.full
+
+
+async def test_mock_and_openai_compat_calls_are_never_bounded(tmp_path: Path) -> None:
+    mock = FakeProvider([ok()])
+    mock.name = Provider.mock
+    settings = Settings(_env_file=None, ai_provider="mock", var_dir=tmp_path / "var")
+    service = AIService(mock, None, settings)
+    deadline = datetime.now(UTC) - timedelta(seconds=30)  # long past
+    assert service.call_bound_s(deadline) is None
+    out = await service.generate(
+        task=Task.chat, parts=[Part.of_text("x")], system="s", schema=RewriteOut,
+        request_id="r", deadline_at=deadline,
+    )  # fmt: skip
+    assert out.attempts == 1
+    h = compat_harness(tmp_path / "compat", [ok()])
+    assert h.service.call_bound_s(h.service.request_deadline()) is None
 
 
 # ------------------------------------------------------------------- helper functions

@@ -7,6 +7,7 @@ from fastapi import APIRouter, Depends, Request, Response
 
 from proxyhealth_api.ai.failover import AIService
 from proxyhealth_api.analysis.pipeline import PipelineDeps, run_analysis
+from proxyhealth_api.analysis.sample_cache import SampleCache
 from proxyhealth_api.contracts.analysis import AnalysisResult, AnalyzeRequest
 from proxyhealth_api.demo.fixtures import FixtureStore
 from proxyhealth_api.deps import (
@@ -17,6 +18,7 @@ from proxyhealth_api.deps import (
     get_request_id,
     get_resources,
     get_rules,
+    get_sample_cache,
     get_settings,
 )
 from proxyhealth_api.errors import error_responses
@@ -45,6 +47,7 @@ def build_deps(
     request_id: Annotated[str, Depends(get_request_id)],
     packs: Annotated[PackCache, Depends(get_pack_cache)],
     languages: Annotated[LanguageTable, Depends(get_languages)],
+    sample_cache: Annotated[SampleCache | None, Depends(get_sample_cache)],
 ) -> PipelineDeps:
     """One request's ``PipelineDeps`` from ``app.state`` (shared by the three gated routers)."""
     return PipelineDeps(
@@ -58,6 +61,7 @@ def build_deps(
         clock=lambda: datetime.now(UTC),
         packs=packs,
         languages=languages,
+        sample_cache=sample_cache,
     )
 
 

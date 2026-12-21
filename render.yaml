@@ -28,7 +28,9 @@ services:
   - type: web
     name: proxyhealth-ai-api
     runtime: docker
-    plan: free
+    # Always-on 0.5 CPU / 512 MB ($7/month, render.com/pricing): no ~60 s free-plan wake.
+    # Approved by the owner Dec 20, 2026 (WS3 A1). Takes effect when this blueprint is synced.
+    plan: 0.5c-512mb
     region: virginia
     branch: main
     dockerfilePath: ./apps/api/Dockerfile
@@ -65,6 +67,10 @@ services:
         value: "240"
       - key: UPSTREAM_TIMEOUT_S
         value: "150"
+      # Gemini thinking level for reading a paper (D-04 amendment, CL-104). LOW passed the
+      # golden A/B on Dec 20, 2026: median 16 s vs 52 s per page at HIGH, recall unchanged.
+      - key: ANALYZE_THINKING
+        value: low
       - key: LOG_LEVEL
         value: info
       # The image ships no .env; this keeps it that way even if one were ever copied in.
