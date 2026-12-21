@@ -166,12 +166,29 @@ def strays(outputs: dict[Path, bytes]) -> list[Path]:
     return found
 
 
+def same_png_pixels(path: Path, content: bytes) -> bool:
+    """True when ``path`` is a PNG holding the same pixels as ``content``.
+
+    PNG bytes depend on the zlib build (Pillow's macOS and Linux wheels compress differently),
+    so ``--check`` compares decoded thumbnails, not file bytes. A write run still writes the
+    fresh bytes when they differ.
+    """
+    if path.suffix != ".png":
+        return False
+    import io
+
+    from PIL import Image
+
+    with Image.open(path) as old, Image.open(io.BytesIO(content)) as new:
+        return old.mode == new.mode and old.size == new.size and old.tobytes() == new.tobytes()
+
+
 def drift(outputs: dict[Path, bytes]) -> list[tuple[str, Path]]:
     problems: list[tuple[str, Path]] = []
     for path, content in outputs.items():
         if not path.is_file():
             problems.append(("missing", path))
-        elif path.read_bytes() != content:
+        elif path.read_bytes() != content and not same_png_pixels(path, content):
             problems.append(("differs", path))
     problems.extend(("stray", p) for p in strays(outputs))
     return problems
