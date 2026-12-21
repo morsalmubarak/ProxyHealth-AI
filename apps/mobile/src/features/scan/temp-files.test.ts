@@ -230,6 +230,18 @@ describe('S4/S5 on arrival', () => {
     expect(mockReads.filter((u) => u === p.uri)).toHaveLength(1);
   });
 
+  it('web (CL-104): every photo waits for compression; samples, PDFs and finished pages do not', () => {
+    const photo: CapturedPage = { id: 'w1', uri: 'blob:http://localhost/w1', mimeType: 'image/png', rotation: 0, masks: [], source: 'library' };
+    const shot: CapturedPage = { ...photo, id: 'w2', uri: 'blob:http://localhost/w2', source: 'camera' };
+    const sample: CapturedPage = { ...photo, id: 's', uri: 'http://127.0.0.1:8000/v1/demo/fixtures/x/pages/1', source: 'sample' };
+    const pdf: CapturedPage = { ...photo, id: 'p', mimeType: 'application/pdf', source: 'pdf' };
+    const done: CapturedPage = { ...photo, id: 'd', uri: 'data:image/jpeg;base64,SlBFRw==', base64: 'SlBFRw==', mimeType: 'image/jpeg' };
+    const pages = [photo, shot, sample, pdf, done];
+    expect(pagesToPrepare(pages, () => false, true).map((p) => p.id)).toEqual(['w1', 'w2']);
+    // Native: only capture temp files, whatever their source.
+    expect(pagesToPrepare(pages, () => false, false)).toEqual([]);
+  });
+
   it('a removed page, and a pick the page rules refuse, lose their temp files at once', () => {
     const gone = photo('g1');
     discardPageFiles(gone);

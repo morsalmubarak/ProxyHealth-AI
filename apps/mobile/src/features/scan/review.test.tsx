@@ -3,6 +3,7 @@
 // editing controls and shows the sample banner, and the primary CTA carries the page-count hint.
 
 import { act, fireEvent, render } from '@testing-library/react-native';
+import { Platform } from 'react-native';
 
 import type { ApiClient } from '@/api/client';
 import { AppProviders } from '@/design/components/Providers';
@@ -25,6 +26,18 @@ jest.mock('expo-router', () => ({
 jest.mock('@/lib/network', () => ({ useOnline: () => ({ online: true, known: true }), isOnline: async () => true }));
 
 jest.mock('@/api/offline', () => ({ bundledFixture: () => ({ pages: 1 }), bundledFixtureResult: () => null }));
+
+// Web has no canvas under Jest: the 1600 px JPEG 0.8 encoder and the blur score are stand-ins.
+jest.mock('@/lib/image', () => {
+  const actual = jest.requireActual('@/lib/image');
+  return {
+    ...actual,
+    toJpegBase64: jest.fn(async () => ({ base64: 'SlBFRw==', width: 1200, height: 1600, byteLength: 4 })),
+    sharpnessScore: jest.fn(async () => null),
+  };
+});
+
+const image = jest.requireMock('@/lib/image') as { toJpegBase64: jest.Mock };
 
 const client = new Proxy({} as ApiClient, {
   get: (_t, prop) => {
@@ -90,6 +103,44 @@ describe('<ReviewScreen>', () => {
       fireEvent(screen.getByTestId('review-page-3'), 'accessibilityAction', { nativeEvent: { actionName: 'moveUp' } });
     });
     expect(useSession.getState().pages.map((p) => p.id)).toEqual(['b', 'c', 'a']);
+  });
+
+  it('web: picked photos are compressed on arrival, so "Read this paper" finds them ready (CL-104)', async () => {
+    const os = Platform.OS;
+    Platform.OS = 'web';
+    try {
+      image.toJpegBase64.mockClear();
+      const box = { x0: 0.1, y0: 0.1, x1: 0.4, y1: 0.2 };
+      const photo: CapturedPage = { ...page('w1'), uri: 'blob:http://localhost/w1', source: 'library', masks: [box] };
+      const pdf: CapturedPage = { ...page('w2'), uri: 'blob:http://localhost/w2', mimeType: 'application/pdf', source: 'pdf' };
+      useSession.getState().setPages([photo, pdf]);
+      const screen = await renderReview();
+      await act(async () => {
+        await Promise.resolve();
+      });
+      const [swapped, untouched] = useSession.getState().pages;
+      expect(swapped.uri).toBe('data:image/jpeg;base64,SlBFRw==');
+      expect(swapped.base64).toBe('SlBFRw==');
+      expect(swapped.masks).toEqual([box]); // hidden parts survive the swap
+      expect(untouched).toEqual(pdf); // a PDF is sent as it is
+      expect(image.toJpegBase64).toHaveBeenCalledTimes(1);
+      expect(screen.queryByTestId('review-preparing-1')).toBeNull();
+      await screen.unmount();
+    } finally {
+      Platform.OS = os;
+    }
+  });
+
+  it('native: pages that are not capture temp files are left alone on arrival', async () => {
+    image.toJpegBase64.mockClear();
+    useSession.getState().setPages([page('n1')]);
+    const screen = await renderReview();
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(image.toJpegBase64).not.toHaveBeenCalled();
+    expect(useSession.getState().pages[0].uri).toBe('file:///n1.jpg');
+    await screen.unmount();
   });
 
   it('sample paper: banner, fixture pages from the API, no editing controls', async () => {

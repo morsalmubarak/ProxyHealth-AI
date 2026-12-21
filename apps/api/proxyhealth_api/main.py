@@ -22,6 +22,7 @@ from proxyhealth_api.ai.mock import MockProvider
 from proxyhealth_api.ai.openai_compat import build_openai_compat_stack
 from proxyhealth_api.ai.provider import AIProvider
 from proxyhealth_api.ai.recording import wrap_if_enabled
+from proxyhealth_api.analysis.sample_cache import SampleCache
 from proxyhealth_api.demo.fixtures import FixtureStore
 from proxyhealth_api.errors import install_handlers
 from proxyhealth_api.feedback.store import FeedbackStore
@@ -88,6 +89,8 @@ def _build_state(app: FastAPI, settings: Settings) -> None:
     app.state.provider = provider
     app.state.keypool = keypool
     app.state.ai = AIService(provider, keypool, settings)
+    # Finished sample-paper results, in memory only (CL-104; never used on AI_PROVIDER=mock).
+    app.state.sample_cache = SampleCache()
     app.state.ratelimiter = RateLimiter(settings)
     app.state.feedback_store = FeedbackStore(settings.var_dir / "feedback_counts.sqlite")
 

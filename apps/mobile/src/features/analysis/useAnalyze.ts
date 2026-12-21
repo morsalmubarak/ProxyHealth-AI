@@ -1,7 +1,9 @@
 // `useAnalyze` (ARCHITECTURE §3 features/analysis; PRODUCT_SPEC S6). Honest progress: the three
 // steps advance on timers (0 / 6 / 18 s) and never claim completion early; tips at 20 s and 60 s,
 // plus one at 3 minutes on a slow test tier (a local model takes minutes, LOCAL_AI.md §5); at
-// least 1.5 s on screen even when the mock answers in 300 ms; Cancel aborts the request.
+// least 1.5 s on screen even when the mock answers in 300 ms; Cancel aborts the request. The step
+// and tip timers count from the moment the request is sent (`runAnalysis` `onRequest`), not from
+// the tap: compressing many photos first must not make step 2 claim the reading began (CL-104).
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { AccessibilityInfo } from 'react-native';
@@ -112,21 +114,25 @@ export function useAnalyze(): AnalyzeState & { start(): void; cancel(): void; re
     controller.current = ac;
     const startedAt = Date.now();
     setState({ ...initial, status: 'running' });
-    STEP_TIMES_MS.forEach((ms, i) => {
-      if (i > 0) timers.current.push(setTimeout(() => mine === runId.current && setState((s) => ({ ...s, step: i })), ms));
-    });
-    timers.current.push(setTimeout(() => mine === runId.current && setState((s) => ({ ...s, tipKey: 'reading.tip_long' })), TIP_LONG_MS));
-    timers.current.push(setTimeout(() => mine === runId.current && setState((s) => ({ ...s, tipKey: 'reading.tip_still' })), TIP_STILL_MS));
-    const cfg = useSession.getState().serverConfig;
-    if (isSlowTier(cfg?.client_timeouts, cfg?.provider)) {
-      timers.current.push(setTimeout(() => mine === runId.current && setState((s) => ({ ...s, tipKey: 'reading.tip_slow' })), TIP_SLOW_MS));
-    }
+    // Called by `runAnalysis` once the pages are prepared and the request goes out.
+    const startProgress = () => {
+      if (mine !== runId.current) return;
+      STEP_TIMES_MS.forEach((ms, i) => {
+        if (i > 0) timers.current.push(setTimeout(() => mine === runId.current && setState((s) => ({ ...s, step: i })), ms));
+      });
+      timers.current.push(setTimeout(() => mine === runId.current && setState((s) => ({ ...s, tipKey: 'reading.tip_long' })), TIP_LONG_MS));
+      timers.current.push(setTimeout(() => mine === runId.current && setState((s) => ({ ...s, tipKey: 'reading.tip_still' })), TIP_STILL_MS));
+      const cfg = useSession.getState().serverConfig;
+      if (isSlowTier(cfg?.client_timeouts, cfg?.provider)) {
+        timers.current.push(setTimeout(() => mine === runId.current && setState((s) => ({ ...s, tipKey: 'reading.tip_slow' })), TIP_SLOW_MS));
+      }
+    };
 
     const session = useSession.getState();
     const ctx = currentRequestContext();
     void (async () => {
       try {
-        const out = await runAnalysis({ client, pages: session.pages, ctx, signal: ac.signal });
+        const out = await runAnalysis({ client, pages: session.pages, ctx, signal: ac.signal, onRequest: startProgress });
         const wait = MIN_ON_SCREEN_MS - (Date.now() - startedAt);
         if (wait > 0) await new Promise((r) => setTimeout(r, wait));
         if (mine !== runId.current) return;

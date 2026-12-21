@@ -281,7 +281,7 @@ def catalog_vars() -> dict[str, str]:
 
 @functools.cache
 def prompts_version() -> str:
-    """``2026-10-22.3`` from ``ai/prompts/VERSION`` (``prompts_version = <v>``)."""
+    """``2026-12-19.2`` from ``ai/prompts/VERSION`` (``prompts_version = <v>``)."""
     raw = VERSION_FILE.read_text(encoding="utf-8").strip()
     m = re.fullmatch(r"prompts_version = (\d{4}-\d{2}-\d{2}\.\d+)", raw)
     if m is None:

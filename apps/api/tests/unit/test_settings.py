@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 from pydantic import ValidationError
 
-from proxyhealth_api.contracts.enums import DataUseTier, Provider
+from proxyhealth_api.contracts.enums import DataUseTier, Provider, ThinkingLevel
 from proxyhealth_api.main import create_app
 from proxyhealth_api.settings import NO_DOTENV_ENV, KeySlotConfig, Settings, dotenv_disabled
 from tests.conftest import make_settings
@@ -29,6 +29,7 @@ def test_defaults_match_architecture_table(tmp_path: Path) -> None:
     assert s.env == "development" and s.ai_provider == "mock"
     assert s.model_pro == "gemini-3.8-flash" and s.model_fast == "gemini-3.5-flash-lite"
     assert s.model_pro_degraded_thinking == "medium" and s.allow_degraded is True
+    assert s.analyze_thinking == "high"  # D-04 until the D-16 gate passes on a lower level
     assert (s.max_pages, s.max_page_bytes, s.max_pdf_bytes, s.max_pdf_pages) == (
         12, 4_194_304, 12_582_912, 60,
     )  # fmt: skip
@@ -320,3 +321,23 @@ def test_gemini_client_waits_cover_the_servers_own_budget(tmp_path: Path) -> Non
     assert s.client_timeouts.analyze_s == 240 + 150 + 15
     assert s.client_timeouts.chat_s == 240 + 150 + 15
     assert make_settings(tmp_path).client_timeouts.analyze_s == 120  # mock keeps the defaults
+
+
+@pytest.mark.parametrize("level", ["minimal", "low", "medium", "high"])
+def test_analyze_thinking_from_environment(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, level: str
+) -> None:
+    """ANALYZE_THINKING (D-04 amendment, CL-104) parses from the environment as a ThinkingLevel."""
+    monkeypatch.setenv("ANALYZE_THINKING", level)
+    monkeypatch.setenv("VAR_DIR", str(tmp_path / "var"))
+    assert Settings(_env_file=None).analyze_thinking == ThinkingLevel(level)
+
+
+@pytest.mark.parametrize("bad", ["none", "HIGHEST", "", "3"])
+def test_analyze_thinking_rejects_unknown_levels(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, bad: str
+) -> None:
+    monkeypatch.setenv("ANALYZE_THINKING", bad)
+    monkeypatch.setenv("VAR_DIR", str(tmp_path / "var"))
+    with pytest.raises(ValidationError):
+        Settings(_env_file=None)

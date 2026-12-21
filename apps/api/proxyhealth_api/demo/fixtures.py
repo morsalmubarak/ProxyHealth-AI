@@ -16,6 +16,7 @@ shows a recorded sample's card in its recorded language instead of the ``âŸ¦tagâ
 
 from __future__ import annotations
 
+import io
 import json
 import re
 import unicodedata
@@ -26,6 +27,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 import yaml
+from PIL import Image
 from pydantic import BaseModel, ValidationError
 
 from proxyhealth_api.contracts.demo import DemoFixture
@@ -106,6 +108,7 @@ class Fixture:
     expected: dict[str, Any] = field(default_factory=dict)
     recorded_on: str | None = None
     _pngs: dict[int, bytes] = field(default_factory=dict, repr=False)
+    _sizes: dict[int, tuple[int, int]] = field(default_factory=dict, repr=False)
     _outs: dict[str, FixtureOut | None] = field(default_factory=dict, repr=False)
     _metas: dict[str, dict[str, Any]] = field(default_factory=dict, repr=False)
     _clerk: dict[str, ClerkCard | None] = field(default_factory=dict, repr=False)
@@ -134,6 +137,18 @@ class Fixture:
                 raise KeyError(n)
             cached = path.read_bytes()
             self._pngs[n] = cached
+        return cached
+
+    def page_size(self, n: int) -> tuple[int, int]:
+        """``(width, height)`` of page ``n`` from the PNG header only (no pixel decode; CL-104).
+
+        Equal to ``redaction.image_size`` for every fixture page: the generated PNGs carry no
+        EXIF orientation (``tests/unit/test_fixture_page_size.py``)."""
+        cached = self._sizes.get(n)
+        if cached is None:
+            with Image.open(io.BytesIO(self.page_png(n))) as image:
+                cached = (image.width, image.height)
+            self._sizes[n] = cached
         return cached
 
     @property

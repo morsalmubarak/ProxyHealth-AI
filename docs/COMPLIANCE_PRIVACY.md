@@ -67,6 +67,8 @@ Trust boundary = the device. **The server holds nothing a subpoena could return*
 
 On an `openai_compat` test build (D-32) read "Forwarded to Gemini" as "forwarded to the configured AI endpoint": on `local` a model on a loopback address of the API host, on `attested` the named vendor (development only), on `unpaid` a hosted endpoint that only ever receives sample papers. The same requests and fields leave the device on every tier.
 
+`POST /v1/analyze` of a bundled sample paper on a live provider (CL-104, `analysis/sample_cache.py`): the server keeps the finished **sample** result in process memory (≤ 256 entries, ≤ 24 h, lost on restart, never on disk) so an identical repeat skips the model call. Only a request with a `demo_sample_id`, no client pages, no typed `calendar_notes` and no `state`/`zip3` is eligible, so no user content and no location is kept; the request itself survives only inside a SHA-256 key, and the cached result carries no request or install id. "Stored server-side: no" above stays true for everything the user sends or photographs.
+
 Sensitive-by-nature fields and their handling:
 - `preferences.calendar_notes` (e.g. "Ramadan") can reveal religion. Device-only storage (AsyncStorage). Sent only inside the prompt for tone. Never logged. Settings copy (§4.5) says it travels with each paper.
 - `state`/`zip3` are typed by the user in Settings, never inferred, never GPS, never a full ZIP (D-24). Only what the paper prints goes into `entities.geo` and the server truncates ZIPs to 3 digits.

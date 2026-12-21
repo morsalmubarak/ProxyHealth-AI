@@ -1,9 +1,11 @@
 """Task → model-tier routing (BUILD_PLAN §4.1; AI_PROMPTS §3; D-04).
 
 ``route()`` is pure: it reads model ids from ``Settings`` only (never a literal model id), applies
-the page-count downgrade (D-06), the degraded swap (D-07) and the ``minimal`` → ``low`` guard for
-``gemini-3.8*`` models. The response schema and prompt name are looked up by the pipeline from
-the ``Task``, not returned here.
+``ANALYZE_THINKING`` to the page-dependent tasks (D-04 amendment, CL-104), the page-count
+downgrade (D-06, which only lowers ``high``), the degraded swap (D-07; for the page-dependent tasks
+never above ``ANALYZE_THINKING``) and the ``minimal`` → ``low`` guard for ``gemini-3.8*`` models.
+The response schema and prompt name are looked up by the pipeline from the ``Task``, not returned
+here.
 """
 
 from dataclasses import dataclass
@@ -49,6 +51,11 @@ TABLE: dict[Task, tuple[ModelTier, ThinkingLevel, bool, int]] = {
 
 PAGE_DEPENDENT: frozenset[Task] = frozenset({Task.analyze_single, Task.explain})
 
+# Lowest to highest, for ``min`` of two levels (``ThinkingLevel`` is a ``StrEnum``: no order).
+THINKING_ORDER: tuple[ThinkingLevel, ...] = (
+    ThinkingLevel.minimal, ThinkingLevel.low, ThinkingLevel.medium, ThinkingLevel.high,
+)  # fmt: skip
+
 # The only tasks that may run degraded on ``MODEL_FAST`` (D-07: fast tasks never escalate).
 DEGRADABLE_TASKS: frozenset[Task] = frozenset(
     {Task.analyze_single, Task.transcribe, Task.explain, Task.troubleshoot}
@@ -56,6 +63,11 @@ DEGRADABLE_TASKS: frozenset[Task] = frozenset(
 
 PRO_TASKS: frozenset[Task] = frozenset(t for t, row in TABLE.items() if row[0] is ModelTier.pro)
 FAST_TASKS: frozenset[Task] = frozenset(t for t, row in TABLE.items() if row[0] is ModelTier.fast)
+
+
+def lower_thinking(a: ThinkingLevel, b: ThinkingLevel) -> ThinkingLevel:
+    """The lower of two thinking levels."""
+    return a if THINKING_ORDER.index(a) <= THINKING_ORDER.index(b) else b
 
 
 def guard_thinking(model_id: str, thinking: ThinkingLevel | None) -> ThinkingLevel | None:
@@ -76,8 +88,12 @@ def route(
 ) -> RouteConfig:
     tier, thinking_row, has_media, max_tokens = TABLE[task]
     thinking: ThinkingLevel | None = thinking_row
-    if task in PAGE_DEPENDENT and pages > HIGH_THINKING_MAX_PAGES:
-        thinking = ThinkingLevel.medium
+    if task in PAGE_DEPENDENT:
+        # ANALYZE_THINKING (D-04 amendment, CL-104); the D-06 page rule only ever lowers it, so a
+        # ``low`` setting stays ``low`` on a long paper.
+        thinking = settings.analyze_thinking
+        if pages > HIGH_THINKING_MAX_PAGES and thinking is ThinkingLevel.high:
+            thinking = ThinkingLevel.medium
     # Model ids of the active provider (free-ai-providers §4.2 rule 6), so logs name the real one.
     model_id = settings.active_model_pro if tier is ModelTier.pro else settings.active_model_fast
     if degraded and tier is ModelTier.pro:
@@ -86,6 +102,10 @@ def route(
         tier = ModelTier.fast
         model_id = settings.active_model_fast
         thinking = settings.model_pro_degraded_thinking
+        if task in PAGE_DEPENDENT:
+            # The fallback never thinks more (and runs slower) than the main path it stands in
+            # for: ``ANALYZE_THINKING=low`` keeps a ``medium`` degraded level at ``low`` (CL-104).
+            thinking = lower_thinking(thinking, settings.analyze_thinking)
     if settings.ai_provider == "openai_compat" and settings.openai_compat_reasoning != "mapped":
         # §4.5: thinking is switched off (or left to the endpoint), so ``model_meta`` says none.
         thinking = None

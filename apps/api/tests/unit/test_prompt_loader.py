@@ -93,7 +93,7 @@ def test_scam_signal_keys_are_the_scam_yaml_reason_keys() -> None:
 
 
 def test_prompts_version_format() -> None:
-    assert pl.prompts_version() == "2026-10-22.3"
+    assert pl.prompts_version() == "2026-12-19.2"
 
 
 # ---------------------------------------------------------------- §5.8 conditional additions

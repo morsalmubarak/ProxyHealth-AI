@@ -97,7 +97,7 @@ apps/api/
       pipeline.py                     `run_analysis(req, ctx)`: validate → redact → (single | two_call) → verify → contacts → deadlines → urgency → scam → emergency → phrasing → injection re-run → clerk → tags/resources → disclaimers → AnalysisResult
       uploads.py                      MIME allow-list, base64 decode, size caps, image/PDF sniffing (magic bytes), PDF page count via pypdfium2 (all in memory)
       redaction.py                    Pillow burn of MaskRect list; rotation; EXIF strip; returns JPEG bytes (never written to disk) (D-19); HEIC/HEIF that this Pillow cannot decode passes through unchanged, EXIF included, when no masks are requested (masks → 400 invalid_request); clients send JPEG (D-21; CL-030(j)); an image over `MAX_PIXELS` = 12 MP (checked from the header, before decoding) is `413 payload_too_large`. Decoding, redaction, the mock dHash and PDF rasterization run in the thread pool behind a 2-slot semaphore (`pipeline.offload`, `MAX_PARALLEL_IMAGE_WORK = 2`) so one upload never stalls the event loop and peak memory stays bounded on 1 GiB instances
-      pdf_pages.py                    pypdfium2 rasterization to PNG thumbnails ≤ 1200 px for crops
+      pdf_pages.py                    pypdfium2 rasterization to PNG thumbnails ≤ 1200 px for crops; every pdfium call holds `PDFIUM_LOCK` (pdfium is not thread-safe; CL-104), per page in `rasterize`, with the PNG encoding outside it
       transcript.py                   block id assignment, page dimension bookkeeping, SSN pattern masking (`***-**-1234`), optional A-number/receipt masking
       classify.py                     type check: page-1 header form labels/headings correct the model's type, category from DOCUMENT_TAXONOMY §2, SAMPLE-footer flag/step drops, revert on likely scam (§3 rule 16; AI_PROMPTS §11.1a)
       demand_repair.py                deterministic, all-or-nothing demand citation repair R0–R5 before `verify_demands`; never red flags; repaired demands capped at medium (D-09; AI_PROMPTS §11.2)
@@ -114,7 +114,8 @@ apps/api/
       fixed_notices.py                doc-type → fixed RedFlag cards (jury, EAD receipt, not-a-court-order, …) (D-20)
       disclaimers.py                  category → DisclaimerKind + secondary disclaimers
       tagging.py                      validate model resource_tags; FAST re-tag when empty/invalid
-      compat_runtime.py               `openai_compat` runtime limits: loopback two-call fallback and injection re-run only with ≥ 120 s left, same-language transcript lines, one rewrite per sentence per request (LOCAL_AI.md §5)
+      compat_runtime.py               `openai_compat` runtime limits: loopback two-call fallback and injection re-run only with ≥ 120 s left, same-language transcript lines (every live provider since CL-104), one rewrite per sentence per request (LOCAL_AI.md §5)
+      sample_cache.py                 in-memory LRU (256, 24 h) of finished sample-paper results on a live provider: `demo_sample_id`, no client pages, no typed calendar notes, no `state`/`zip3`; SHA-256 key; identical requests at once share one reading (single flight); not stored after a quietly failed FAST call; nothing on disk (CL-104)
       troubleshoot_pipeline.py        screenshot flow: contacts filter on steps, credential guard, scam scorer, quote check against screen_text, emergency lexicon over screen_text + user_goal → `TroubleshootResult.safety` (D-14)
       chat_pipeline.py                context compaction (≤ 60k chars), FAST call, grounding check of span ids against original_text, refusal templates, emergency lexicon on question
     packs/
@@ -510,7 +511,8 @@ Sequence: `npx eas-cli@latest build:configure` → `eas build --profile developm
 | `ALLOW_UNPAID_REAL_DOCUMENTS` | `false` | Dev-only: bypass the 403 gate for synthetic test scans. Boot error in production. |
 | `MODEL_PRO` | `gemini-3.8-flash` | Reasoning tier. 1.5/2.0/2.5/`-latest` rejected. |
 | `MODEL_FAST` | `gemini-3.5-flash-lite` | Fast tier. |
-| `MODEL_PRO_DEGRADED_THINKING` | `medium` | Thinking level when a pro task runs on the fast model. |
+| `MODEL_PRO_DEGRADED_THINKING` | `medium` | Thinking level when a pro task runs on the fast model; for `analyze_single`/`explain` never above `ANALYZE_THINKING` (CL-104). |
+| `ANALYZE_THINKING` | `high` | Thinking level of `analyze_single` and `explain` (`minimal\|low\|medium\|high`); above 8 pages `high` → `medium`. Lower it only after `scripts/eval_golden.py` passes the D-16 gate (D-04 amendment, CL-104). |
 | `ALLOW_DEGRADED` | `true` | Enable pro → fast degradation. |
 | `ANALYSIS_MODE` | `auto` | `auto \| single \| two_call` (D-06). |
 | `TRANSLATE_FULL_MAX_PAGES` | `4` | Full translation only up to this many pages. |

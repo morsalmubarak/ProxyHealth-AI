@@ -67,7 +67,7 @@ def test_service_names_and_api_build() -> None:
     api, web = service("docker"), service("static")
     assert (api["name"], web["name"]) == ("proxyhealth-ai-api", "proxyhealth-ai")
     assert api["type"] == web["type"] == "web"
-    assert api["plan"] == "free"
+    assert api["plan"] == "0.5c-512mb"  # always-on, approved Dec 20, 2026 (WS3 A1)
     assert api["healthCheckPath"] == "/health"
     dockerfile = REPO / api["dockerfilePath"]
     assert dockerfile.is_file() and (REPO / api["dockerContext"]).is_dir()
@@ -98,6 +98,7 @@ def test_api_environment_boots_in_production(tmp_path: Path) -> None:
     assert settings.cors_origin_list == [web]
     assert settings.privacy_policy_url == f"{web}/privacy"
     assert settings.log_level == "info"
+    assert settings.analyze_thinking.value == "low"  # golden A/B passed Dec 20, 2026
 
 
 def test_secrets_are_never_values() -> None:
